@@ -3,7 +3,7 @@ Akita Mesh Transit is an open-source bus-tracking system built for small fleets,
 
 ---
 
-## Quick start — build & run ⚡
+## Quick start — build & run
 - Build the Base Station (default target):
 
   `pio run -e base_station`
@@ -27,7 +27,7 @@ Akita Mesh Transit is an open-source bus-tracking system built for small fleets,
 
 ---
 
-## Configuration files (SPIFFS) 🔧
+## Configuration files (SPIFFS)
 Files live in the `data/` directory and are copied to SPIFFS during `uploadfs`:
 
 - `config.json` — Base station settings (`station_id`, `known_bus_ids`, ...)
@@ -62,14 +62,14 @@ Use `-1` to keep the board defaults.
 
 ---
 
-## Meshtastic / Serial API notes 📡
+## Meshtastic / Serial API notes
 - Firmware uses `Serial1` (UART1) for Meshtastic at `115200` by default.
 - The code attempts to be compatible with multiple Meshtastic Serial-API variants (it sends both common `text` and `send.payload` styles and issues multiple `get_my_node_info` variants).
 - Always verify the actual JSON exchanged by opening the serial monitor and adjust your Meshtastic firmware/config if necessary.
 
 ---
 
-## Testing & verification ✅
+## Testing & verification
 - After upload, open the serial monitor; look for these startup messages:
   - Bus node: "Bus Node: Mounting SPIFFS..." and "Akita Bus Node ID: Bxxxxx Initializing"
   - Base station: "Mounting SPIFFS..." and "Akita Base Station ID: <n> Initializing"
@@ -78,7 +78,7 @@ Use `-1` to keep the board defaults.
 
 ---
 
-## Troubleshooting & tips ⚠️
+## Troubleshooting & tips
 - Build errors: verify PlatformIO packages and `board` in `platformio.ini` fit your hardware.
 - SPIFFS mount fails: reformat SPIFFS (the code attempts to format on mount failure) and re-upload `data/` files.
 - Meshtastic communication problems: confirm UART wiring/baud and the Meshtastic firmware Serial API version.
