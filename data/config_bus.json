@@ -1,0 +1,22 @@
+{
+  "bus_id": "B123ABC",
+  "gps_rx_pin": -1,
+  "gps_tx_pin": -1,
+  "meshtastic_rx_pin": -1,
+  "meshtastic_tx_pin": -1,
+  "enable_ble_advertising": true,
+  "geofences": [
+    {
+      "stop_id": 1,
+      "lat": 42.886400,
+      "lon": -79.249500,
+      "radius_m": 30.0
+    },
+    {
+      "stop_id": 2,
+      "lat": 42.882000,
+      "lon": -79.255000,
+      "radius_m": 35.0
+    }
+  ]
+}

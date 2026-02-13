@@ -36,21 +36,22 @@ std::vector<String> knownBusIDs;
 
 // --- Hardware Pins ---
 // FIXME: PIN - Define actual pins for your ESP32 board (OLED I2C, Meshtastic Serial UART)
-#define OLED_SDA 17 // Example I2C SDA Pin
-#define OLED_SCL 18 // Example I2C SCL Pin
+// These can be overridden via config.json: "oled_sda_pin", "oled_scl_pin", "meshtastic_rx_pin", "meshtastic_tx_pin"
+int oledSdaPin = 17; // Example I2C SDA Pin (can be overridden by config)
+int oledSclPin = 18; // Example I2C SCL Pin (can be overridden by config)
 #define OLED_RST 21 // Example OLED Reset Pin (-1 if not used)
 
 HardwareSerial& MeshtasticSerial = Serial1; // Using ESP32's UART1 for Meshtastic comms
 const long MESHTASTIC_BAUD = 115200;
 // FIXME: MESH PIN - If Serial1 pins are not default for your board, define them here:
-// Example: #define MESHTASTIC_SERIAL_RX_PIN GPIO_NUM_9
-// Example: #define MESHTASTIC_SERIAL_TX_PIN GPIO_NUM_10
-// And then use MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, MESHTASTIC_SERIAL_RX_PIN, MESHTASTIC_SERIAL_TX_PIN);
+// Or set "meshtastic_rx_pin" and "meshtastic_tx_pin" in config.json (negative = use defaults)
+int meshtasticRxPin = -1; // Will be set from config if present
+int meshtasticTxPin = -1;
 
 // --- Display Setup ---
 // FIXME: DISPLAY - Adjust U8G2 constructor for your specific OLED/LCD model and connection (I2C/SPI)
-// This example is for an SH1106 based 128x64 I2C display.
-U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ OLED_RST, /* clock=*/ OLED_SCL, /* data=*/ OLED_SDA);
+// This example is for an SH1106 based 128x64 I2C display. Pins can be overridden via config.json.
+U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ OLED_RST, /* clock=*/ oledSclPin, /* data=*/ oledSdaPin);
 
 // --- Global State Variables ---
 String myNodeId = "N/A"; // This node's Meshtastic ID (e.g., "!aabbccdd")
@@ -191,7 +192,7 @@ void setup() {
   feedWatchdogBase();
 
   if (!setupDisplay()) { Serial.println("CRITICAL ERROR: Display setup failed! Halting."); while(1) { feedWatchdogBase(); delay(1000); } }
-  if (!setupBLEBase()) Serial.println("WARNING: Base Station BLE setup failed. Local BLE detection disabled.");
+  setupBLEBase(); // BLEDevice::init() returns void in this library — treat failure via checking pBLEScanBase later
   if (!setupMeshtasticSerialBase()) Serial.println("WARNING: Meshtastic Serial setup failed. Mesh communication disabled.");
 
   requestMyNodeInfoBase(); // Request initial node info from Meshtastic
@@ -209,7 +210,7 @@ void loop() {
   unsigned long now = millis();
   static unsigned long lastScanStartTime = 0;
   // Periodically start BLE scan if BLE is setup and not currently scanning
-  if (pBLEScanBase != nullptr && !pBLEScanBase->isScanning() && (now - lastScanStartTime > (BLE_SCAN_TIME_SECONDS * 1000 + 1000))) {
+  if (pBLEScanBase != nullptr && (now - lastScanStartTime > (BLE_SCAN_TIME_SECONDS * 1000 + 1000))) {
      if (startBLEScanBase()) lastScanStartTime = now;
      // else Serial.println("Warning: Failed to start periodic BLE scan."); // Can be noisy
   }
@@ -239,12 +240,21 @@ void loop() {
 // --- Function Implementations ---
 void feedWatchdogBase() { esp_task_wdt_reset(); }
 
+// Helper: derive a deterministic Station ID from device MAC if user hasn't set one
+int generateDefaultStationId() {
+    uint64_t mac = ESP.getEfuseMac();
+    int id = (int)(mac & 0xFFFFUL); // use low 16 bits of MAC
+    if (id == 0) id = 1;
+    return id;
+}
+
 bool createDefaultConfigFile() {
     Serial.printf("Attempting to create default configuration file: %s\n", CONFIG_FILE_PATH);
     StaticJsonDocument<JSON_DOC_CONFIG_SIZE> doc;
-    doc["station_id"] = 0; // User MUST change this after creation
+    // Provide a non-zero default station id derived from hardware so device is usable out-of-the-box
+    doc["station_id"] = generateDefaultStationId();
+    // Keep the known_bus_ids array empty by default to avoid placeholder entries
     JsonArray busIds = doc.createNestedArray("known_bus_ids");
-    busIds.add("B101-EDIT-ME"); // Placeholder, user must edit
 
     File configFile = SPIFFS.open(CONFIG_FILE_PATH, "w"); // Open for writing
     if (!configFile) {
@@ -257,7 +267,7 @@ bool createDefaultConfigFile() {
         return false;
     }
     configFile.close();
-    Serial.println("Default config.json created successfully. PLEASE EDIT IT with correct values (Station ID, Known Bus IDs) via SPIFFS upload, then REBOOT device!");
+    Serial.println("Default config.json created with a generated Station ID. Edit 'known_bus_ids' as required and reboot.");
     return true;
 }
 
@@ -313,7 +323,8 @@ bool loadConfiguration() {
         for (JsonVariant id_variant : busIdArray) {
             if (id_variant.is<const char*>()) {
                  String busId = id_variant.as<String>();
-                 if (busId.length() > 0 && busId != "B101-EDIT-ME") { // Don't add the placeholder if unedited
+                 busId.trim(); busId.toUpperCase();
+                 if (busId.length() > 0 && busId != "B101-EDIT-ME") {
                     knownBusIDs.push_back(busId);
                  }
             }
@@ -325,6 +336,13 @@ bool loadConfiguration() {
     } else {
         Serial.println("WARNING: 'known_bus_ids' array not found or invalid in main config. No bus IDs loaded for validation.");
     }
+
+    // Load optional pin overrides
+    if (doc.containsKey("oled_sda_pin") && doc["oled_sda_pin"].is<int>()) oledSdaPin = doc["oled_sda_pin"].as<int>();
+    if (doc.containsKey("oled_scl_pin") && doc["oled_scl_pin"].is<int>()) oledSclPin = doc["oled_scl_pin"].as<int>();
+    if (doc.containsKey("meshtastic_rx_pin") && doc["meshtastic_rx_pin"].is<int>()) meshtasticRxPin = doc["meshtastic_rx_pin"].as<int>();
+    if (doc.containsKey("meshtastic_tx_pin") && doc["meshtastic_tx_pin"].is<int>()) meshtasticTxPin = doc["meshtastic_tx_pin"].as<int>();
+
     Serial.println("Main configuration loaded successfully.");
     return true;
 }
@@ -548,7 +566,8 @@ void updateDisplay(bool forceUpdate /*= false*/) {
 
 bool setupBLEBase() {
   Serial.println("Setting up Base Station BLE Scanner...");
-  if (!BLEDevice::init("")) { Serial.println("ERROR: Failed to initialize BLEDevice for Base"); return false; }
+  // BLEDevice::init() returns void in this library — just initialize with an empty name and continue
+  BLEDevice::init("");
   pBLEScanBase = BLEDevice::getScan();
   if (pBLEScanBase == nullptr) { Serial.println("ERROR: Failed to get Base BLEScan object"); return false; }
   pBLEScanBase->setAdvertisedDeviceCallbacks(&myBaseBLECallbacks);
@@ -558,10 +577,9 @@ bool setupBLEBase() {
 
 bool startBLEScanBase() {
     if (pBLEScanBase == nullptr) { Serial.println("ERROR: Base BLE Scan object not initialized."); return false; }
-    if (pBLEScanBase->isScanning()) return false; // Don't restart if already scanning
-    if (!pBLEScanBase->start(BLE_SCAN_TIME_SECONDS, false /*is_async*/)) { // false means scan for duration then stop
-        Serial.println("ERROR: Failed to start Base BLE scan."); return false;
-    }
+    // Blocking scan for BLE_SCAN_TIME_SECONDS — BLEScan::start() returns BLEScanResults
+    BLEScanResults results = pBLEScanBase->start(BLE_SCAN_TIME_SECONDS, false /*is_async*/);
+    (void)results; // keep for future use if needed
     return true;
 }
 
@@ -624,9 +642,12 @@ int calculateETA(int fromStop, int toStop) {
 
 bool setupMeshtasticSerialBase() {
   Serial.printf("Initializing Meshtastic Serial on UART1 at %ld baud for Base Station...\n", MESHTASTIC_BAUD);
-  // FIXME: MESH PIN - If using non-default pins for Serial1, pass them here:
-  // MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, MESHTASTIC_SERIAL_RX_PIN, MESHTASTIC_SERIAL_TX_PIN);
-  MeshtasticSerial.begin(MESHTASTIC_BAUD);
+  // Use configured pins if provided, otherwise use the board defaults for Serial1
+  if (meshtasticRxPin >= 0 && meshtasticTxPin >= 0) {
+      MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, meshtasticRxPin, meshtasticTxPin);
+  } else {
+      MeshtasticSerial.begin(MESHTASTIC_BAUD);
+  }
   delay(100); // Allow serial to initialize
   if (!MeshtasticSerial) { Serial.println("ERROR: MeshtasticSerial (UART1) failed to begin on Base Station!"); return false; }
   Serial.println("Base Station Meshtastic Serial initialized. Ensure Meshtastic firmware is configured for this UART, baud, and JSON output.");
@@ -640,25 +661,24 @@ bool sendMeshtasticJsonCommandBase(const JsonObject& commandJson) {
     MeshtasticSerial.println(); // Meshtastic Serial API usually expects newline terminated commands
     feedWatchdogBase();
     // FIXME: MESHTASTIC API - Consider implementing logic to wait for an ACK/NACK from Meshtastic if the command supports it.
+    // Currently assumes send success.
     return true;
 }
 
 void requestMyNodeInfoBase() {
-    StaticJsonDocument<JSON_DOC_OUTPUT_SIZE> doc;
-    // FIXME: MESHTASTIC API - CRITICAL: Verify this is the correct command JSON for your Meshtastic firmware version's Serial API.
-    // This command requests the Meshtastic firmware to send back information about the current node.
-    // Common patterns include "get_my_info", or it might be nested like "request": {"get_my_node_info": true}
-    // The simplest form that some APIs might accept:
-    doc["get_my_node_info"] = true; // This is a common guess.
-    // Alternatively, it might be:
-    // doc["get_my_info"] = true;
+    // Try multiple commonly-used request variants to maximize compatibility with different firmware/serial-API versions
+    StaticJsonDocument<JSON_DOC_OUTPUT_SIZE> doc1;
+    doc1["get_my_node_info"] = true;
+    doc1["want_response"] = true;
+    Serial.println("Base Requesting My Node Info (variant 1) from Meshtastic...");
+    sendMeshtasticJsonCommandBase(doc1.as<JsonObject>());
 
-    doc["want_response"] = true;    // Usually good to include if you expect data back.
-
-    Serial.println("Base Requesting My Node Info from Meshtastic...");
-    if (!sendMeshtasticJsonCommandBase(doc.as<JsonObject>())) {
-        Serial.println("Failed to send MyNodeInfo request from Base.");
-    }
+    delay(40);
+    StaticJsonDocument<JSON_DOC_OUTPUT_SIZE> doc2;
+    doc2["getMyNodeInfo"] = true;
+    doc2["want_response"] = true;
+    Serial.println("Base Requesting My Node Info (variant 2) from Meshtastic...");
+    sendMeshtasticJsonCommandBase(doc2.as<JsonObject>());
 }
 
 void processIncomingMeshSerialDataBase() {
@@ -676,6 +696,7 @@ void processIncomingMeshSerialDataBase() {
         }
 
         // --- FIXME: MESHTASTIC API - CRITICAL: Verify these JSON paths and structures with your Meshtastic Serial API output ---
+        // Parsing tries to be robust; adjust based on actual firmware output.
         // The parsing below tries to be robust but depends on common Meshtastic JSON patterns.
         // You MUST inspect the actual JSON output from your Meshtastic device's Serial API.
 

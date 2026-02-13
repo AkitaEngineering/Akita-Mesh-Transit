@@ -1,0 +1,11 @@
+{
+  "station_id": 1,
+  "known_bus_ids": [
+    "B123ABC",
+    "B456DEF"
+  ],
+  "meshtastic_rx_pin": -1,
+  "meshtastic_tx_pin": -1,
+  "oled_sda_pin": 17,
+  "oled_scl_pin": 18
+}
