@@ -13,12 +13,18 @@
 
 // --- Configuration ---
 // These will be loaded from SPIFFS, defaults provided here as fallback
-const char* BUS_ID_DEFAULT = "B000-EDIT-ME"; // Default if config fails or file is placeholder
-String BUS_ID = BUS_ID_DEFAULT; // Will be overwritten by config file
+const char* BUS_ID_DEFAULT = "B000-EDIT-ME"; // Fallback placeholder (will be auto-replaced at runtime)
+String BUS_ID = BUS_ID_DEFAULT; // Will be overwritten by config file or auto-generated
 const char* CONFIG_FILE_PATH_BUS = "/config_bus.json";
 
+// Optional UART pin overrides (set via config_bus.json). Negative = use default UART pins.
+int gpsRxPin = -1;
+int gpsTxPin = -1;
+int meshtasticRxPin = -1;
+int meshtasticTxPin = -1;
+
 // FIXME: GPS - Define the UART pins for your GPS module connection if not using default Serial2 pins.
-// Most ESP32 boards have Serial2 on GPIO16 (RX2) and GPIO17 (TX2).
+// Or set "gps_rx_pin" and "gps_tx_pin" in config_bus.json (negative = use defaults)
 HardwareSerial GPSSerial(2); // Use UART2 for GPS
 const unsigned long GPS_BAUD = 9600; // Common baud rate for GPS modules
 const unsigned long GPS_PROCESS_INTERVAL_MS = 1000; // How often to process GPS data
@@ -33,9 +39,7 @@ bool ENABLE_BLE_ADVERTISING = true; // Default, will be overwritten by config fi
 HardwareSerial& MeshtasticSerial = Serial1; // Using ESP32's UART1
 const long MESHTASTIC_BAUD = 115200;      // Must match Meshtastic firmware Serial API config
 // FIXME: MESH PIN - If Serial1 pins are not default for your board, define them here:
-// Example: #define MESHTASTIC_SERIAL_RX_PIN GPIO_NUM_9
-// Example: #define MESHTASTIC_SERIAL_TX_PIN GPIO_NUM_10
-// And then use MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, MESHTASTIC_SERIAL_RX_PIN, MESHTASTIC_SERIAL_TX_PIN);
+// Or set "meshtastic_rx_pin" and "meshtastic_tx_pin" in config_bus.json (negative = use defaults)
 
 const size_t JSON_DOC_CONFIG_BUS_SIZE = 1024; // For reading config_bus.json (adjust if many geofences)
 const size_t JSON_DOC_OUTPUT_SIZE_BUS = 256; // For sending commands to Meshtastic
@@ -58,6 +62,8 @@ BLEAdvertising *pAdvertising = nullptr;
 // --- Forward Declarations ---
 bool loadConfigurationBus();
 bool createDefaultBusConfigFile(); // New
+String generateBusIdFromMac();
+bool persistBusIdToConfig(const String& newId);
 void feedWatchdogBus();
 bool setupGPS();
 void processGPS();
@@ -139,22 +145,56 @@ void loop() {
 // --- Function Implementations ---
 void feedWatchdogBus() { esp_task_wdt_reset(); }
 
+// Helper: create a deterministic Bus ID from the device MAC (used when user hasn't provided one)
+String generateBusIdFromMac() {
+    uint64_t mac = ESP.getEfuseMac();
+    // Use lower 3 bytes of MAC for a compact but reasonably-unique ID: Bxxxxxx (hex)
+    uint32_t shortmac = (uint32_t)(mac & 0xFFFFFFUL);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "B%06lX", (unsigned long)shortmac);
+    return String(buf);
+}
+
+// Helper: persist an updated bus_id back into the SPIFFS config file (non-destructive)
+bool persistBusIdToConfig(const String& newId) {
+    if (!SPIFFS.exists(CONFIG_FILE_PATH_BUS)) return false;
+    File f = SPIFFS.open(CONFIG_FILE_PATH_BUS, "r");
+    if (!f) return false;
+    StaticJsonDocument<JSON_DOC_CONFIG_BUS_SIZE> doc;
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+    if (err) return false;
+    doc["bus_id"] = newId.c_str();
+    File out = SPIFFS.open(CONFIG_FILE_PATH_BUS, "w");
+    if (!out) return false;
+    if (serializeJson(doc, out) == 0) { out.close(); return false; }
+    out.close();
+    return true;
+}
+
 bool createDefaultBusConfigFile() {
     Serial.printf("Attempting to create default Bus Node configuration file: %s\n", CONFIG_FILE_PATH_BUS);
     StaticJsonDocument<JSON_DOC_CONFIG_BUS_SIZE> doc;
-    doc["bus_id"] = BUS_ID_DEFAULT; // User MUST change this
+    // Auto-generate a sensible default bus_id so device is usable out-of-the-box.
+    doc["bus_id"] = generateBusIdFromMac();
     doc["enable_ble_advertising"] = true;
+
+    // Optional pins (set to -1 to indicate "use board defaults")
+    doc["gps_rx_pin"] = -1;
+    doc["gps_tx_pin"] = -1;
+    doc["meshtastic_rx_pin"] = -1;
+    doc["meshtastic_tx_pin"] = -1;
 
     JsonArray geofences = doc.createNestedArray("geofences");
     JsonObject fence1 = geofences.createNestedObject();
     fence1["stop_id"] = 1;
-    fence1["lat"] = 42.886400; // Example Lat (Port Colborne City Hall approx)
+    fence1["lat"] = 42.886400; // Example Lat
     fence1["lon"] = -79.249500; // Example Lon
     fence1["radius_m"] = 30.0;
 
     JsonObject fence2 = geofences.createNestedObject();
     fence2["stop_id"] = 2;
-    fence2["lat"] = 42.882000; // Example Lat (HH Knoll Park approx)
+    fence2["lat"] = 42.882000; // Example Lat
     fence2["lon"] = -79.255000; // Example Lon
     fence2["radius_m"] = 35.0;
 
@@ -169,7 +209,7 @@ bool createDefaultBusConfigFile() {
         return false;
     }
     configFile.close();
-    Serial.println("Default config_bus.json created. PLEASE EDIT IT with correct Bus ID and Geofence data via SPIFFS upload, then REBOOT device!");
+    Serial.println("Default config_bus.json created with an auto-generated Bus ID. You can edit it and reboot if desired.");
     return true;
 }
 
@@ -208,17 +248,29 @@ bool loadConfigurationBus() {
         return false;
     }
 
-    // Load BUS_ID
+    // Load BUS_ID (if missing or left as placeholder, auto-generate and persist a usable ID)
     if (doc.containsKey("bus_id") && doc["bus_id"].is<const char*>()) {
         BUS_ID = doc["bus_id"].as<String>();
+        BUS_ID.trim();
         Serial.printf("Loaded Bus ID: %s\n", BUS_ID.c_str());
-        if (BUS_ID == BUS_ID_DEFAULT || BUS_ID == "B000-EDIT-ME") { // Check against the exact default placeholder
-            Serial.println("WARNING: Bus ID is still default. Please edit config_bus.json!");
+        if (BUS_ID.length() == 0 || BUS_ID == BUS_ID_DEFAULT || BUS_ID == String("B000-EDIT-ME")) {
+            String gen = generateBusIdFromMac();
+            Serial.printf("Bus ID was missing/placeholder — auto-generating '%s' and saving to %s\n", gen.c_str(), CONFIG_FILE_PATH_BUS);
+            BUS_ID = gen; persistBusIdToConfig(BUS_ID);
         }
     } else {
-        Serial.println("Warning: 'bus_id' not found or invalid in bus config. Using default.");
-        BUS_ID = BUS_ID_DEFAULT;
+        // No bus_id present in config — generate one and persist it so user can later inspect/edit
+        BUS_ID = generateBusIdFromMac();
+        Serial.printf("'bus_id' not present in config — auto-generated '%s' and saving to %s\n", BUS_ID.c_str(), CONFIG_FILE_PATH_BUS);
+        persistBusIdToConfig(BUS_ID);
     }
+
+    // Optional: read UART pin overrides if provided in the JSON config
+    if (doc.containsKey("gps_rx_pin") && doc["gps_rx_pin"].is<int>()) gpsRxPin = doc["gps_rx_pin"].as<int>();
+    if (doc.containsKey("gps_tx_pin") && doc["gps_tx_pin"].is<int>()) gpsTxPin = doc["gps_tx_pin"].as<int>();
+    if (doc.containsKey("meshtastic_rx_pin") && doc["meshtastic_rx_pin"].is<int>()) meshtasticRxPin = doc["meshtastic_rx_pin"].as<int>();
+    if (doc.containsKey("meshtastic_tx_pin") && doc["meshtastic_tx_pin"].is<int>()) meshtasticTxPin = doc["meshtastic_tx_pin"].as<int>();
+
 
     // Load Geofences
     stopGeofences.clear(); // Clear any defaults or previous loads
@@ -267,9 +319,12 @@ bool loadConfigurationBus() {
 
 bool setupGPS() {
   Serial.printf("Initializing GPS on UART2 at %lu baud...\n", GPS_BAUD);
-  // FIXME: GPS - If using non-default pins for Serial2, pass them here:
-  // GPSSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
-  GPSSerial.begin(GPS_BAUD);
+  // Use configured pins if provided, otherwise use the board defaults for Serial2
+  if (gpsRxPin >= 0 && gpsTxPin >= 0) {
+      GPSSerial.begin(GPS_BAUD, SERIAL_8N1, gpsRxPin, gpsTxPin);
+  } else {
+      GPSSerial.begin(GPS_BAUD);
+  }
   if (!GPSSerial) { Serial.println("ERROR: GPSSerial (UART2) failed to begin!"); return false; }
   Serial.println("GPS Serial initialized. Waiting for data from GPS module...");
   return true;
@@ -372,8 +427,10 @@ void startBLEAdvertisingBus() {
 
   BLEAdvertisementData advertData;
   advertData.setFlags(0x06); // GENERAL_DISC_MODE | BR_EDR_NOT_SUPPORTED
-  advertData.addServiceUUID(BLE_SERVICE_UUID);
-  // advertData.setName(String(BLE_BUS_NODE_NAME_PREFIX) + BUS_ID); // Set name in advertisement data if desired (can make packet larger)
+  // Some versions of the ESP32 BLE library expose addServiceUUID on the advertising object
+  // rather than BLEAdvertisementData — use the advertising object for compatibility.
+  if (pAdvertising) pAdvertising->addServiceUUID(BLE_SERVICE_UUID);
+  // advertData.setName(String(BLE_BUS_NODE_NAME_PREFIX) + BUS_ID); // Optional
   pAdvertising->setAdvertisementData(advertData);
   // pAdvertising->setScanResponseData(scanResponseData); // Optional scan response
   pAdvertising->setMinPreferred(0x06); // Advertising interval hint for iOS
@@ -386,9 +443,12 @@ void startBLEAdvertisingBus() {
 
 bool setupMeshtasticSerialBus() {
   Serial.printf("Initializing Meshtastic Serial on UART1 at %ld baud for Bus Node...\n", MESHTASTIC_BAUD);
-  // FIXME: MESH PIN - If using non-default pins for Serial1, pass them here:
-  // MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, MESHTASTIC_SERIAL_RX_PIN, MESHTASTIC_SERIAL_TX_PIN);
-  MeshtasticSerial.begin(MESHTASTIC_BAUD);
+  // Use configured pins if provided, otherwise use the board defaults for Serial1
+  if (meshtasticRxPin >= 0 && meshtasticTxPin >= 0) {
+      MeshtasticSerial.begin(MESHTASTIC_BAUD, SERIAL_8N1, meshtasticRxPin, meshtasticTxPin);
+  } else {
+      MeshtasticSerial.begin(MESHTASTIC_BAUD);
+  }
   delay(100); // Allow serial to initialize
   if (!MeshtasticSerial) { Serial.println("ERROR: MeshtasticSerial (UART1) failed to begin on Bus Node!"); return false; }
   Serial.println("Bus Node Meshtastic Serial initialized. Ensure Meshtastic firmware is configured for this UART, baud, and JSON output.");
@@ -408,16 +468,17 @@ bool sendMeshtasticJsonCommandBus(const JsonObject& commandJson) {
 bool sendMeshtasticTextBus(const String& textPayload, const String& destination /* = "^all" */) {
     StaticJsonDocument<JSON_DOC_OUTPUT_SIZE_BUS> doc;
     // FIXME: MESH - CRITICAL: Verify this JSON structure for sending text with your Meshtastic firmware's Serial API version.
-    // This is a common pattern for interacting with a Meshtastic daemon/Python API,
-    // the direct device Serial API might require a different or more "raw" packet structure.
-    // Common options for direct Serial API:
-    // 1. A simple `{"sendtext":"your_payload_here"}` if the API has a direct passthrough.
-    // 2. A more structured command like `{"set_router_message":"base64_encoded_protobuf_here"}`.
-    // 3. A command to send a pre-formed packet: `{"send_packet":{"to":"^all", "decoded": {"portnum":"TEXT_MESSAGE_APP", "payload":"your_payload_here"}}}`
+    // This includes both "text" and "send.payload" variants for compatibility.
     // The example below uses a common high-level abstraction.
     doc["to"] = destination;        // Target: "^all" for broadcast to all nodes on the channel
     doc["text"] = textPayload;      // The text message content
     doc["want_ack"] = false;        // For broadcasts, ACKs are usually not requested/meaningful
+
+    // Also include a common "send" wrapper variant that some Serial API implementations accept
+    JsonObject sendObj = doc.createNestedObject("send");
+    sendObj["to"] = destination;
+    sendObj["payload"] = textPayload;
+    sendObj["want_ack"] = false;
 
     Serial.printf("Bus Node attempting to send text: '%s' to %s\n", textPayload.c_str(), destination.c_str());
     return sendMeshtasticJsonCommandBus(doc.as<JsonObject>());
