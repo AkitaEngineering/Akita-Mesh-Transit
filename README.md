@@ -91,7 +91,3 @@ Use `-1` to keep the board defaults.
   - `src/bus_node/` — bus node app
 
 To build a single target use `pio run -e base_station` or `pio run -e bus_node`.
-
----
-
-If you want, I can add a troubleshooting checklist or example `config_bus.json` snippets to this README.
